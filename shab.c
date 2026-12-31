@@ -14,6 +14,9 @@
 #define MAX_INSTR   8192
 #define MAX_MEM     65536
 #define MAX_LINE    512
+#define MAX_DSTACK  4096
+#define MAX_RSTACK  256
+#define MAX_STRINGS 512
 
 typedef enum {
     OP_CONST, OP_MOV,
@@ -22,6 +25,7 @@ typedef enum {
     OP_PRINT,
     OP_LABEL, OP_JMP, OP_JZ, OP_JNZ, OP_JL, OP_JG, OP_JLE, OP_JGE,
     OP_ALLOC, OP_STORE, OP_LOAD,
+    OP_PUSH, OP_POP, OP_CALL, OP_RET, OP_CONSTSTR, OP_PRINTSTR,
     OP_HALT
 } OpCode;
 
@@ -30,6 +34,7 @@ typedef struct {
     int     a, b, c;
     int64_t imm;
     char    label[64];
+    char    str[256];
     int     line;
 } Instr;
 
@@ -43,6 +48,12 @@ static int64_t regs[MAX_REG];
 static int64_t mem[MAX_MEM];
 static int     mem_top = 0;
 static int     cmp_flag = 0;
+static int64_t dstack[MAX_DSTACK];
+static int     dsp = 0;
+static int     rstack[MAX_RSTACK];
+static int     rsp = 0;
+static char   *strpool[MAX_STRINGS];
+static int     strcount = 0;
 
 static int parse_reg(const char *tok) {
     if (!tok || (tok[0] != 'r' && tok[0] != 'R')) return -1;
@@ -216,6 +227,57 @@ static int parse_program(FILE *fp) {
                 return -1;
             }
             ins.op = OP_LOAD; ins.a = d; ins.b = b; ins.c = o;
+        } else if (strcmp(tok, "push") == 0 || strcmp(tok, "pop") == 0) {
+            char *rt = strtok_r(NULL, " \t", &saveptr);
+            int r = parse_reg(rt);
+            if (r < 0) {
+                fprintf(stderr, "Line %d: expected %s rN\n", lineno, tok);
+                return -1;
+            }
+            ins.op = (strcmp(tok, "push") == 0) ? OP_PUSH : OP_POP;
+            ins.a = r;
+        } else if (strcmp(tok, "call") == 0) {
+            char *name = strtok_r(NULL, " \t", &saveptr);
+            if (!name) {
+                fprintf(stderr, "Line %d: expected call NAME\n", lineno);
+                return -1;
+            }
+            ins.op = OP_CALL;
+            snprintf(ins.label, sizeof(ins.label), "%s", name);
+        } else if (strcmp(tok, "ret") == 0) {
+            ins.op = OP_RET;
+        } else if (strcmp(tok, "conststr") == 0) {
+            char *rt = strtok_r(NULL, " \t", &saveptr);
+            int r = parse_reg(rt);
+            if (r < 0) {
+                fprintf(stderr, "Line %d: expected conststr rN \"text\"\n", lineno);
+                return -1;
+            }
+            char *q1 = strchr(saveptr ? saveptr : "", '"');
+            if (!q1) {
+                fprintf(stderr, "Line %d: expected quoted string\n", lineno);
+                return -1;
+            }
+            char *q2 = strchr(q1 + 1, '"');
+            if (!q2) {
+                fprintf(stderr, "Line %d: unterminated string\n", lineno);
+                return -1;
+            }
+            size_t slen = (size_t)(q2 - q1 - 1);
+            if (slen >= sizeof(ins.str)) slen = sizeof(ins.str) - 1;
+            memcpy(ins.str, q1 + 1, slen);
+            ins.str[slen] = '\0';
+            ins.op = OP_CONSTSTR;
+            ins.a = r;
+        } else if (strcmp(tok, "printstr") == 0) {
+            char *rt = strtok_r(NULL, " \t", &saveptr);
+            int r = parse_reg(rt);
+            if (r < 0) {
+                fprintf(stderr, "Line %d: expected printstr rN\n", lineno);
+                return -1;
+            }
+            ins.op = OP_PRINTSTR;
+            ins.a = r;
         } else if (strcmp(tok, "halt") == 0) {
             ins.op = OP_HALT;
         } else {
@@ -301,6 +363,53 @@ static int execute(int step_limit) {
             int64_t base = regs[ins->b], off = regs[ins->c];
             if (base + off < 0 || base + off >= MAX_MEM) { fprintf(stderr, "Error: load OOB\n"); return -1; }
             regs[ins->a] = mem[base + off]; pc++; break;
+        }
+        case OP_PUSH: {
+            if (dsp >= MAX_DSTACK) { fprintf(stderr, "Error: data stack overflow\n"); return -1; }
+            dstack[dsp++] = regs[ins->a];
+            pc++; break;
+        }
+        case OP_POP: {
+            if (dsp <= 0) { fprintf(stderr, "Error: data stack underflow\n"); return -1; }
+            regs[ins->a] = dstack[--dsp];
+            pc++; break;
+        }
+        case OP_CALL: {
+            int t = find_label(ins->label);
+            if (t < 0) { fprintf(stderr, "Error: label '%s' not found\n", ins->label); return -1; }
+            if (rsp >= MAX_RSTACK) { fprintf(stderr, "Error: return stack overflow\n"); return -1; }
+            rstack[rsp++] = pc + 1;
+            pc = t;
+            break;
+        }
+        case OP_RET: {
+            if (rsp <= 0) { fprintf(stderr, "Error: return stack underflow\n"); return -1; }
+            pc = rstack[--rsp];
+            break;
+        }
+        case OP_CONSTSTR: {
+            int found = -1;
+            for (int i = 0; i < strcount; i++) {
+                if (strcmp(strpool[i], ins->str) == 0) { found = i; break; }
+            }
+            if (found >= 0) {
+                regs[ins->a] = found;
+            } else {
+                if (strcount >= MAX_STRINGS) { fprintf(stderr, "Error: too many strings\n"); return -1; }
+                size_t l = strlen(ins->str) + 1;
+                strpool[strcount] = malloc(l);
+                if (!strpool[strcount]) { fprintf(stderr, "Error: out of memory\n"); return -1; }
+                memcpy(strpool[strcount], ins->str, l);
+                regs[ins->a] = strcount;
+                strcount++;
+            }
+            pc++; break;
+        }
+        case OP_PRINTSTR: {
+            int64_t id = regs[ins->a];
+            if (id < 0 || id >= strcount) { fprintf(stderr, "Error: bad string id\n"); return -1; }
+            printf("%s\n", strpool[id]);
+            pc++; break;
         }
         case OP_HALT: return steps;
         default: fprintf(stderr, "Error: bad opcode\n"); return -1;

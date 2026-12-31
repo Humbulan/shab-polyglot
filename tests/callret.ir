@@ -1,0 +1,24 @@
+# recursive factorial: 5! = 120
+const r1 5
+push r1
+call FUNC_fact
+print r254
+jmp DONE
+label FUNC_fact
+pop r10
+const r11 2
+cmp r10 r11
+jl BASE
+push r10
+const r12 1
+sub r13 r10 r12
+push r13
+call FUNC_fact
+pop r10
+mul r254 r10 r254
+ret
+label BASE
+const r254 1
+ret
+label DONE
+halt

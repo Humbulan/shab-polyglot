@@ -1,0 +1,5 @@
+const r0 9223372036854775807
+const r1 1
+add r2 r0 r1
+print r2
+halt

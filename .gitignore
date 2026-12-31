@@ -7,3 +7,5 @@ shab
 !memory.ir
 !divzero.ir
 !nolabel.ir
+!callret.ir
+!tests/*.ir

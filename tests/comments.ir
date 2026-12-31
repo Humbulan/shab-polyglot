@@ -1,0 +1,4 @@
+# full line comment
+const r0 7  # trailing comment stripped?
+print r0
+halt

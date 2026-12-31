@@ -1,0 +1,5 @@
+	  const   r0	5  
+
+# comment line
+   print  r0
+halt

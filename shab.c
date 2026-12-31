@@ -27,6 +27,7 @@ typedef enum {
     OP_LABEL, OP_JMP, OP_JZ, OP_JNZ, OP_JL, OP_JG, OP_JLE, OP_JGE,
     OP_ALLOC, OP_STORE, OP_LOAD,
     OP_PUSH, OP_POP, OP_CALL, OP_RET, OP_CONSTSTR, OP_PRINTSTR,
+    OP_STRCAT, OP_STRLEN,
     OP_HALT
 } OpCode;
 
@@ -279,6 +280,25 @@ static int parse_program(FILE *fp) {
             }
             ins.op = OP_PRINTSTR;
             ins.a = r;
+        } else if (strcmp(tok, "strcat") == 0) {
+            char *rd = strtok_r(NULL, " \t", &saveptr);
+            char *ra = strtok_r(NULL, " \t", &saveptr);
+            char *rb = strtok_r(NULL, " \t", &saveptr);
+            int d = parse_reg(rd), a = parse_reg(ra), b = parse_reg(rb);
+            if (d < 0 || a < 0 || b < 0) {
+                fprintf(stderr, "Line %d: expected strcat rD rA rB\n", lineno);
+                return -1;
+            }
+            ins.op = OP_STRCAT; ins.a = d; ins.b = a; ins.c = b;
+        } else if (strcmp(tok, "strlen") == 0) {
+            char *rd = strtok_r(NULL, " \t", &saveptr);
+            char *ra = strtok_r(NULL, " \t", &saveptr);
+            int d = parse_reg(rd), a = parse_reg(ra);
+            if (d < 0 || a < 0) {
+                fprintf(stderr, "Line %d: expected strlen rD rA\n", lineno);
+                return -1;
+            }
+            ins.op = OP_STRLEN; ins.a = d; ins.b = a;
         } else if (strcmp(tok, "halt") == 0) {
             ins.op = OP_HALT;
         } else {
@@ -410,6 +430,39 @@ static int execute(int step_limit) {
             int64_t id = regs[ins->a];
             if (id < 0 || id >= strcount) { fprintf(stderr, "Error: bad string id\n"); return -1; }
             printf("%s\n", strpool[id]);
+            pc++; break;
+        }
+        case OP_STRCAT: {
+            int64_t ia = regs[ins->b], ib = regs[ins->c];
+            if (ia < 0 || ia >= strcount || ib < 0 || ib >= strcount) {
+                fprintf(stderr, "Error: bad string id in strcat\n"); return -1;
+            }
+            size_t la = strlen(strpool[ia]), lb = strlen(strpool[ib]);
+            char *buf = malloc(la + lb + 1);
+            if (!buf) { fprintf(stderr, "Error: out of memory\n"); return -1; }
+            memcpy(buf, strpool[ia], la);
+            memcpy(buf + la, strpool[ib], lb + 1);
+            int found = -1;
+            for (int i = 0; i < strcount; i++) {
+                if (strcmp(strpool[i], buf) == 0) { found = i; break; }
+            }
+            if (found >= 0) {
+                free(buf);
+                regs[ins->a] = found;
+            } else {
+                if (strcount >= MAX_STRINGS) { free(buf); fprintf(stderr, "Error: too many strings\n"); return -1; }
+                strpool[strcount] = buf;
+                regs[ins->a] = strcount;
+                strcount++;
+            }
+            pc++; break;
+        }
+        case OP_STRLEN: {
+            int64_t ia = regs[ins->b];
+            if (ia < 0 || ia >= strcount) {
+                fprintf(stderr, "Error: bad string id in strlen\n"); return -1;
+            }
+            regs[ins->a] = (int64_t)strlen(strpool[ia]);
             pc++; break;
         }
         case OP_HALT: return steps;
